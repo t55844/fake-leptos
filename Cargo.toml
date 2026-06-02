@@ -1,0 +1,10 @@
+[workspace]
+members = ["fake-leptos-macros"]
+
+[package]
+name = "fake-leptos"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+fake-leptos-macros = { path = "fake-leptos-macros" }
