@@ -4,7 +4,7 @@
 // Their output is new source code that replaces (or extends) what you wrote.
 //
 // This crate needs to provide two macros:
-//   #[component]  →  attribute macro — sits on top of a function and transforms it
+//   #[thiagonent]  →  attribute macro — sits on top of a function and transforms it
 //   view!         →  function-like macro — receives JSX tokens and rewrites them
 //
 // ── CRATES YOU WILL NEED ──────────────────────────────────────────────────────
@@ -126,14 +126,14 @@ fn replace_plus_with_star(stream: TokenStream) -> TokenStream {
 }
 
 // Uncomment imports as you need them:
-// use syn::{parse_macro_input, ItemFn, FnArg, PatType, Ident, Expr, LitStr, Token};
-// use syn::{braced, parse::{Parse, ParseStream}};
-// use quote::quote;
-
-// ── #[component] ──────────────────────────────────────────────────────────────
+use syn::{parse_macro_input, ItemFn, FnArg, PatType, Ident, Expr, LitStr, Token};
+use syn::{braced, parse::{Parse, ParseStream}};
+use quote::quote;
+use proc_macro2::Span;
+// ── #[thiagonent] ──────────────────────────────────────────────────────────────
 //
 // Goal: transform this —
-//   #[component]
+//   #[thiagonent]
 //   pub fn Greeting(name: String, style: Option<String>) -> View { ... }
 //
 // into this —
@@ -160,7 +160,7 @@ fn replace_plus_with_star(stream: TokenStream) -> TokenStream {
 //        #[derive(Default)]   ← needed so view! can use ..Default::default()
 //        pub struct #props_name { pub #field: #type, ... }
 //
-//        #[allow(non_snake_case)]   ← components are PascalCase by convention
+//        #[allow(non_snake_case)]   ← thiagonents are PascalCase by convention
 //        pub fn #name(props: #props_name) #return_type {
 //            let #props_name { #fields... } = props;
 //            #body
@@ -172,14 +172,36 @@ fn replace_plus_with_star(stream: TokenStream) -> TokenStream {
 //   become a compile error at the call site, not a silent wrong value.
 
 #[proc_macro_attribute]
-pub fn component(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    // placeholder — passes the function through unchanged until you implement this
-    println!("── [component] received tokens ──");
-    print_tokens(&item, 1);
-    let out = replace_plus_with_star(item);
-    println!("── [component] transformed tokens ──");
-    print_tokens(&out, 1);
-    out
+pub fn thiagonent(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    let func = parse_macro_input!(item as ItemFn); //// transform the TokenStream into structured fields on struct to be easy to use
+
+    // Extract everything we need as borrows before anything is consumed
+    let vis  = &func.vis;   //// pub keyword for when the compiler build it, it will be possible export
+    let name = &func.sig.ident; //// name of the function
+    let ret  = &func.sig.output;  //// the return at the end of the function signature, after the ->
+    let body = &func.block;       //// the { ... } body of the function, kept unchanged
+    let props_name = Ident::new(&format!("{}Props", name), name.span()); //// build a new Ident for the struct name, using the function name + "Props"
+
+    let params: Vec<&PatType> = func.sig.inputs.iter() //// iterate over the function parameters "(param1: Type1, param2: Type2, ...)"
+        .filter_map(|a| if let FnArg::Typed(pt) = a { Some(pt) } else { None }) //// filter for only the typed parameters (ignore self, etc.)
+        .collect(); //// collect into a Vec for easy indexing and reuse
+
+    // Collected into Vecs so quote! can repeat them more than once
+    let field_pats:  Vec<_> = params.iter().map(|pt| &*pt.pat).collect(); //// the parameter names (what becomes the struct field names, and also the variables in the destructuring let)
+    let field_types: Vec<_> = params.iter().map(|pt| &*pt.ty).collect(); //// the parameter types (what becomes the struct field types)
+
+    quote! {
+        #[derive(Default)]   // needed so view! can use ..Default::default()
+        #vis struct #props_name {
+            #( pub #field_pats: #field_types, )*
+        }
+
+        #[allow(non_snake_case)]
+        #vis fn #name(props: #props_name) #ret {
+            let #props_name { #( #field_pats, )* } = props;
+            #body  // bug 1 fix: was outside the fn braces, now inside
+        }
+    }.into() //// convert the proc_macro2::TokenStream from quote! into proc_macro::TokenStream for the compiler
 }
 
 // ── view! ──────────────────────────────────────────────────────────────────────
@@ -236,10 +258,60 @@ pub fn component(_attr: TokenStream, item: TokenStream) -> TokenStream {
 //   // build the quote! block from el.name and el.props
 //   // return expanded.into()
 
+// The data we extract from parsing one JSX element
+struct JsxElement {
+    name:  Ident,
+    props: Vec<(Ident, Expr)>,
+}
+
+// syn's Parse trait: given a ParseStream cursor, consume tokens and build Self.
+// ParseStream is a smarter cursor than raw TokenTree iteration:
+//   .parse::<T>()   → consume and return a T (errors if the next token isn't T)
+//   .peek(T)        → look ahead without consuming
+//   braced!(b in s) → consume a { } group, bind its inner stream to b
+impl Parse for JsxElement {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        input.parse::<Token![<]>()?; 
+        let name: Ident = input.parse()?;
+
+        let mut props = Vec::new();
+        while !input.peek(Token![/]) && !input.peek(Token![>]) {
+            let key: Ident = input.parse()?;
+            input.parse::<Token![=]>()?;
+
+            // Two value forms: "string" shorthand, or {any expression}
+            let val: Expr = if input.peek(LitStr) {
+                let s: LitStr = input.parse()?;
+                syn::parse_quote!(#s.to_string())   // emit "s".to_string()
+            } else {
+                let inner;
+                braced!(inner in input);
+                inner.parse()?
+            };
+
+            props.push((key, val));
+        }
+
+        input.parse::<Token![/]>()?;
+        input.parse::<Token![>]>()?;
+
+        Ok(JsxElement { name, props })
+    }
+}
+
 #[proc_macro]
-pub fn view(_input: TokenStream) -> TokenStream {
-    // placeholder — returns empty tokens until you implement this
-    println!("── [view!] received tokens ──");
-    print_tokens(&_input, 1);
-    TokenStream::new()
+pub fn view(input: TokenStream) -> TokenStream {
+    let el = parse_macro_input!(input as JsxElement);
+
+    let comp       = &el.name;
+    let props_name = Ident::new(&format!("{}Props", comp), comp.span());
+    let keys: Vec<_> = el.props.iter().map(|(k, _)| k).collect();
+    let vals: Vec<_> = el.props.iter().map(|(_, v)| v).collect();
+
+    quote! {
+        #comp(#props_name {
+            #( #keys: #vals, )*
+            ..Default::default()   // fills any omitted props; Option<T> → None
+        })
+    }.into()
 }

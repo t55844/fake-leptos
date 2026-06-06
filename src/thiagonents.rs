@@ -1,4 +1,4 @@
-use fake_leptos_macros::component;
+use fake_leptos_macros::thiagonent;
 
 pub type View = String;
 
@@ -6,7 +6,15 @@ pub type View = String;
 // 2 + 3 = 5 without the transform.
 // 2 * 3 = 6 after the transform.
 // If the output prints 6, the token substitution worked.
-#[component]
+#[thiagonent]
 pub fn two_plus_two() -> i32 {
     2 + 3
 }
+
+#[thiagonent]
+    pub fn Greeting(name: String, style: Option<String>) -> View {
+      let style = style.as_deref().unwrap_or("color:black");
+      format!("<span style=\"{style}\">Hello, {name}!</span>")
+}
+
+  
